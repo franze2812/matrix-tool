@@ -10,14 +10,14 @@ def http(url, method="GET", data=None, headers=None):
     with urllib.request.urlopen(req, timeout=30) as r:
         return r.status, r.read()
 
-def http_retry(url, method="GET", data=None, headers=None, tentativas=4):
+def http_retry(url, method="GET", data=None, headers=None, tentativas=5):
     ultimo_erro = None
     for i in range(tentativas):
         try:
             return http(url, method=method, data=data, headers=headers)
         except Exception as e:
             ultimo_erro = e
-            time.sleep(0.5 * (i + 1))
+            time.sleep(1.5 * (i + 1))
     raise ultimo_erro
 
 print("Baixando lojaOnline.json...")
@@ -40,34 +40,28 @@ if len(sys.argv) > 1 and sys.argv[1] == "teste":
     fila = fila[:8]
     print("Modo teste:", len(fila), "itens")
 
-def migrar_um(item):
+ok, falhas = 0, 0
+erros = []
+
+for i, item in enumerate(fila):
     uid, pid, campo, url_antiga = item
     nome_arq = "foto2.jpg" if campo == "foto2_url" else "foto.jpg"
     caminho = "lojaOnline/" + uid + "/produtos/" + pid + "/" + nome_arq
     try:
-        status, img_bytes = http_retry(url_antiga)
-        status2, _ = http_retry(R2_WORKER + "/" + caminho, method="PUT", data=img_bytes,
-                                 headers={"Content-Type": "image/jpeg", "X-Upload-Key": R2_KEY})
+        _, img_bytes = http_retry(url_antiga)
+        time.sleep(0.4)
+        _, _ = http_retry(R2_WORKER + "/" + caminho, method="PUT", data=img_bytes,
+                           headers={"Content-Type": "image/jpeg", "X-Upload-Key": R2_KEY})
         nova_url = R2_WORKER + "/" + caminho
-        status3, _ = http_retry(RTDB + "/lojaOnline/" + uid + "/produtos/" + pid + "/" + campo + ".json",
-                                 method="PUT", data=json.dumps(nova_url).encode())
-        return (item, True, None)
+        _, _ = http_retry(RTDB + "/lojaOnline/" + uid + "/produtos/" + pid + "/" + campo + ".json",
+                           method="PUT", data=json.dumps(nova_url).encode())
+        ok += 1
     except Exception as e:
-        return (item, False, str(e))
-
-ok, falhas = 0, 0
-erros = []
-with ThreadPoolExecutor(max_workers=2) as ex:
-    futs = [ex.submit(migrar_um, it) for it in fila]
-    for i, fut in enumerate(as_completed(futs)):
-        item, sucesso, erro = fut.result()
-        if sucesso:
-            ok += 1
-        else:
-            falhas += 1
-            erros.append((item, erro))
-        if (i + 1) % 20 == 0 or (i + 1) == len(fila):
-            print("Progresso:", i + 1, "/", len(fila), "ok=", ok, "falhas=", falhas)
+        falhas += 1
+        erros.append((item, str(e)))
+    time.sleep(0.4)
+    if (i + 1) % 10 == 0 or (i + 1) == len(fila):
+        print("Progresso:", i + 1, "/", len(fila), "ok=", ok, "falhas=", falhas)
 
 print("FIM: ok=", ok, "falhas=", falhas)
 for item, erro in erros[:10]:
